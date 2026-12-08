@@ -12,7 +12,7 @@ from model import Issue, Item, Project
 
 _ITEMS = """projectItems(first: 20) { nodes { id project { id }
   fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }"""
-_ISSUE_FIELDS = f"""id number closed repository {{ nameWithOwner }}
+_ISSUE_FIELDS = f"""id number closed stateReason repository {{ nameWithOwner }}
   parent {{ number repository {{ nameWithOwner }} }} {_ITEMS}"""
 _STATUS_FIELD = 'field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}'
 
@@ -35,6 +35,7 @@ def _issue(node: dict) -> Issue:
         parent=(parent["repository"]["nameWithOwner"], parent["number"]) if parent else None,
         items=[Item(n["id"], n["project"]["id"], (n["fieldValueByName"] or {}).get("name"))
                for n in node["projectItems"]["nodes"]],
+        state_reason=node["stateReason"],
     )
 
 

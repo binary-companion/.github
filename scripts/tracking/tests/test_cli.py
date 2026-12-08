@@ -70,9 +70,9 @@ class FakeAPI:
         self.fields.append((repo, number, field, value))
 
 
-def issue(repo, n, status=None, project=TT, closed=False, parent=None, items=None):
+def issue(repo, n, status=None, project=TT, closed=False, parent=None, items=None, state_reason=None):
     its = items if items is not None else ([Item(f"I_{project.id}_{n}", project.id, status)] if status else [])
-    return Issue(f"N{n}", repo, n, closed=closed, parent=parent, items=its)
+    return Issue(f"N{n}", repo, n, closed=closed, parent=parent, items=its, state_reason=state_reason)
 
 
 def test_add_joins_each_listed_project_it_is_not_in():
@@ -319,10 +319,27 @@ def test_sweep_all_adds_a_recently_completed_closed_issue_as_done_but_not_other_
     from cli import run_sweep_all
     api = SweepAPI({"o/a": "projects: [binary-companion/timetug]"},
                    scans={"o/a": [(1, True, False, True), (2, True, False, False)]},
-                   issues=[issue("o/a", 1, closed=True), issue("o/a", 2, closed=True)])
+                   issues=[issue("o/a", 1, closed=True, state_reason="COMPLETED"), issue("o/a", 2, closed=True)])
     run_sweep_all(api)
     assert api.added == [("P_TT", 1)]
     assert api.status_writes == [("I_P_TT_1", "Done")]
+
+
+def test_sweep_all_repairs_stale_statuses_before_rollup_and_preserves_open_statuses():
+    from cli import run_sweep_all
+    parent = issue("o/a", 1, "Done", closed=True)
+    reopened = issue("o/a", 2, "Done", parent=("o/a", 1))
+    dropped = issue("o/a", 3, "Ready", closed=True, state_reason="NOT_PLANNED")
+    other = [issue("o/a", n, items=[Item(f"I_P_TT_{n}", TT.id, status)])
+             for n, status in enumerate(("Backlog", "Ready", "In progress", "In review", None), start=4)]
+    api = SweepAPI({"o/a": "projects: [binary-companion/timetug]"},
+                   scans={"o/a": [(2, False, True, False), (3, True, False, False),
+                                   *((i.number, False, False, False) for i in other)]},
+                   children={("o/a", 1): [("o/a", 2)]}, issues=[parent, reopened, dropped, *other])
+    assert run_sweep_all(api) == []
+    assert api.status_writes == [("I_P_TT_2", "In progress"), ("I_P_TT_1", "In progress"), ("I_P_TT_3", "Done")]
+    assert api.reopened_issues == [1]
+    assert api.added == []
 
 
 def test_ci_bug_is_ready_urgent_and_on_the_board():
@@ -354,7 +371,7 @@ def test_issue_event_opened_adds_the_issue_to_the_repo_projects():
 def test_issue_event_closed_completed_adds_a_missing_issue_as_done_and_rolls_up():
     from cli import run_issue_event
     parent = issue("o/a", 1, "In progress")
-    child = issue("o/a", 2, closed=True, parent=("o/a", 1))
+    child = issue("o/a", 2, closed=True, parent=("o/a", 1), state_reason="COMPLETED")
     api = FakeAPI([parent, child], children={("o/a", 1): [("o/a", 2)]})
     run_issue_event(api, "o/a", 2, "closed", "completed")
     assert api.added == [("P_TT", 2)]
@@ -374,7 +391,7 @@ def test_issue_event_closed_sets_an_existing_item_done_before_rolling_up():
 
 def test_issue_event_closed_not_planned_does_not_add_a_missing_issue():
     from cli import run_issue_event
-    api = FakeAPI([issue("o/a", 1, closed=True)])
+    api = FakeAPI([issue("o/a", 1, closed=True, state_reason="NOT_PLANNED")])
     run_issue_event(api, "o/a", 1, "closed", "not_planned")
     assert api.added == []
     assert api.status_writes == []
@@ -385,7 +402,7 @@ def test_issue_event_closed_not_planned_updates_existing_cards_with_a_fresh_api(
     from gh_api import GH
 
     parent = issue("o/app", 1, "In progress", project=LIB)
-    child = issue("o/a", 2, "In progress", closed=True, parent=("o/app", 1))
+    child = issue("o/a", 2, "In progress", closed=True, parent=("o/app", 1), state_reason="NOT_PLANNED")
     fake = FakeAPI([parent, child], children={("o/app", 1): [("o/a", 2)]})
     api = GH()
     for method in ("tracking_text", "issue", "sub_issues", "close_issue"):
@@ -417,6 +434,28 @@ def test_issue_event_reopened_pulls_done_back_and_reopens_the_parent():
     run_issue_event(api, "o/a", 2, "reopened", "")
     assert ("I_P_TT_2", "In progress") in api.status_writes
     assert api.reopened_issues == [1]
+
+
+def test_issue_event_late_close_keeps_a_reopened_issue_and_its_parent_in_progress():
+    from cli import run_issue_event
+    parent = issue("o/a", 1, "Done", closed=True)
+    child = issue("o/a", 2, "Done", parent=("o/a", 1))
+    api = FakeAPI([parent, child], children={("o/a", 1): [("o/a", 2)]})
+    run_issue_event(api, "o/a", 2, "reopened", "")
+    run_issue_event(api, "o/a", 2, "closed", "completed")
+    assert api.status_writes == [("I_P_TT_2", "In progress"), ("I_P_TT_1", "In progress")]
+    assert api.reopened_issues == [1]
+    assert api.closed_issues == []
+
+
+def test_issue_event_late_reopen_uses_current_closure_reason_to_decide_board_membership():
+    from cli import run_issue_event
+    api = FakeAPI([issue("o/a", 1, closed=True, state_reason="NOT_PLANNED"),
+                   issue("o/a", 2, closed=True, state_reason="COMPLETED")])
+    run_issue_event(api, "o/a", 1, "reopened", "")
+    run_issue_event(api, "o/a", 2, "reopened", "")
+    assert api.added == [("P_TT", 2)]
+    assert api.status_writes == [("I_P_TT_2", "Done")]
 
 
 def test_issue_event_in_an_untracked_repository_does_nothing():
