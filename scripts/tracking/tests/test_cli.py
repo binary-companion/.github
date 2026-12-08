@@ -271,6 +271,32 @@ def test_sweep_all_keeps_going_when_one_repository_fails_and_reports_it():
     assert [repo for repo, _ in failures] == ["o/bad"]
 
 
+def test_sweep_all_reports_failed_issues_but_repairs_later_issues_and_checks_ci():
+    from cli import run_sweep_all
+
+    class Flaky(SweepAPI):
+        def issue(self, repo, number):
+            if number == 2:
+                raise RuntimeError("issue unavailable")
+            return super().issue(repo, number)
+
+        def set_status(self, item, status):
+            if item.item_id == "I_P_TT_1":
+                raise KeyError(status)
+            super().set_status(item, status)
+
+    api = Flaky({"o/a": "projects: [binary-companion/timetug]"},
+                scans={"o/a": [(1, False, False, False), (2, False, False, False), (3, False, False, False)]},
+                failures={"o/a": ("abcdef1234567", "https://example/run/9", 12)},
+                issues=[issue("o/a", 1, "Done"), issue("o/a", 3, "Done")])
+    failures = run_sweep_all(api)
+    assert [(repo, str(error)) for repo, error in failures] == [
+        ("o/a", "issue #1: 'In progress'"), ("o/a", "issue #2: issue unavailable"),
+    ]
+    assert api.status_writes == [("I_P_TT_3", "In progress"), ("I_P_TT_99", "Ready")]
+    assert len(api.bugs) == 1
+
+
 def test_rollup_pulls_an_in_review_parent_back_when_a_child_is_not_in_review():
     parent = issue("o/a", 1, "In review")
     c1 = issue("o/a", 2, "In review", parent=("o/a", 1))
@@ -339,6 +365,21 @@ def test_sweep_all_repairs_stale_statuses_before_rollup_and_preserves_open_statu
     assert run_sweep_all(api) == []
     assert api.status_writes == [("I_P_TT_2", "In progress"), ("I_P_TT_1", "In progress"), ("I_P_TT_3", "Done")]
     assert api.reopened_issues == [1]
+    assert api.added == []
+
+
+def test_sweep_all_repairs_only_cards_on_configured_projects_without_restricting_rollup():
+    from cli import run_sweep_all
+    parent = issue("o/app", 1, "Ready", project=LIB)
+    child = issue("o/a", 2, closed=True, parent=("o/app", 1), state_reason="NOT_PLANNED",
+                  items=[Item("configured", TT.id, "In progress"), Item("other", "P_OTHER", "Ready")])
+    reopened = issue("o/a", 3, items=[Item("configured-open", TT.id, "Done"), Item("other-open", LIB.id, "Done")])
+    api = SweepAPI({"o/a": "projects: [binary-companion/timetug]"},
+                   scans={"o/a": [(2, True, True, False), (3, False, False, False)]},
+                   children={("o/app", 1): [("o/a", 2)]}, issues=[parent, child, reopened])
+    assert run_sweep_all(api) == []
+    assert api.status_writes == [("configured", "Done"), ("I_P_LIB_1", "Done"), ("configured-open", "In progress")]
+    assert api.closed_issues == [1]
     assert api.added == []
 
 
@@ -424,6 +465,35 @@ def test_issue_event_closed_not_planned_updates_existing_cards_with_a_fresh_api(
         {"p": LIB.id}, {"p": LIB.id, "i": "I_P_LIB_1", "f": "status", "o": "done"},
     ]
     assert fake.closed_issues == [1]
+
+
+def test_project_resolution_does_not_require_status_metadata_on_every_project(monkeypatch):
+    import pytest
+    from gh_api import GH
+
+    def gql(query, **variables):
+        if "projectsV2" in query:
+            return {"organization": {"projectsV2": {"nodes": [
+                {"id": LIB.id, "title": "libraries", "field": None},
+                {"id": TT.id, "title": "timetug", "field": {"id": "status", "options": [{"name": "Done", "id": "done"}]}},
+            ]}}}
+        if "updateProjectV2ItemFieldValue" in query:
+            assert variables == {"p": TT.id, "i": "healthy", "f": "status", "o": "done"}
+            return {}
+        assert variables == {"p": LIB.id}
+        return {"node": {"field": None}}
+
+    monkeypatch.setattr("gh_api._gql", gql)
+    api = GH()
+    assert api.resolve_project(LIB.ref) == LIB
+    assert api.resolve_project(TT.ref) == TT
+    with pytest.raises(ValueError, match="P_LIB.*Status"):
+        api.set_status(Item("unavailable", LIB.id, "Ready"), "Done")
+    healthy = Item("healthy", TT.id, "Ready")
+    with pytest.raises(ValueError, match="P_TT.*In progress"):
+        api.set_status(healthy, "In progress")
+    api.set_status(healthy, "Done")
+    assert healthy.status == "Done"
 
 
 def test_issue_event_reopened_pulls_done_back_and_reopens_the_parent():

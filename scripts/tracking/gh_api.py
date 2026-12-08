@@ -65,7 +65,8 @@ class GH:
                 p = Project(n["id"], f"{org}/{n['title']}")
                 self._projects[p.ref] = p
                 self._projects[f"{org}/{n['title'].lower()}"] = p
-                self._cache_status(p.id, n["field"])
+                if n["field"]:  # Missing or not a single-select field; project discovery can still succeed.
+                    self._cache_status(p.id, n["field"])
             if ref not in self._projects and ref.lower() in self._projects:
                 self._projects[ref] = self._projects[ref.lower()]
             if ref not in self._projects:
@@ -84,8 +85,13 @@ class GH:
     def set_status(self, item: Item, status: str) -> None:
         if item.project_id not in self._status:
             q = "query($p:ID!){node(id:$p){... on ProjectV2{" + _STATUS_FIELD + "}}}"
-            self._cache_status(item.project_id, _gql(q, p=item.project_id)["node"]["field"])
+            node = _gql(q, p=item.project_id)["node"]
+            if not node or not node.get("field"):
+                raise ValueError(f"project {item.project_id} has no accessible single-select Status field")
+            self._cache_status(item.project_id, node["field"])
         field_id, options = self._status[item.project_id]
+        if status not in options:
+            raise ValueError(f"project {item.project_id} has no Status option {status!r}")
         q = """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,
           itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}"""
         _gql(q, p=item.project_id, i=item.item_id, f=field_id, o=options[status])

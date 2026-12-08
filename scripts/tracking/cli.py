@@ -97,11 +97,15 @@ def run_issue_event(api, repo: str, number: int, action: str, reason: str) -> No
         _reconcile_issue(api, repo, number, refs, add_completed=True)
 
 
-def _reconcile_issue(api, repo: str, number: int, refs: list[str], *, add_completed: bool) -> None:
+def _reconcile_issue(api, repo: str, number: int, refs: list[str], *, add_completed: bool,
+                     configured_only: bool = False) -> None:
     issue = api.issue(repo, number)
     if not issue.closed or (add_completed and issue.state_reason == "COMPLETED"):
         _add_to_projects(api, issue, refs)
+    project_ids = {api.resolve_project(ref).id for ref in refs} if configured_only and issue.items else None
     for item in issue.items:
+        if project_ids is not None and item.project_id not in project_ids:
+            continue
         if issue.closed and item.status != DONE:
             api.set_status(item, DONE)
         elif not issue.closed and item.status == DONE:
@@ -114,7 +118,7 @@ def run_sweep_all(api) -> list[tuple[str, Exception]]:
     """Every tracked repository: add issues to its projects (a recently completed one as Done), roll parents
     up, file a CI bug.
 
-    One repository failing does not stop the others; the failures are returned for the caller to report.
+    An issue failure does not stop other issues or the CI check. Failures are returned for the caller to report.
     """
     failures: list[tuple[str, Exception]] = []
     for repo, tracking_text in api.tracked_repos().items():
@@ -123,7 +127,10 @@ def run_sweep_all(api) -> list[tuple[str, Exception]]:
             continue
         try:
             for number, _, _, recent_done in api.scan(repo):
-                _reconcile_issue(api, repo, number, refs, add_completed=recent_done)
+                try:
+                    _reconcile_issue(api, repo, number, refs, add_completed=recent_done, configured_only=True)
+                except Exception as error:  # noqa: BLE001 - isolate each issue
+                    failures.append((repo, RuntimeError(f"issue #{number}: {error}")))
             failure = api.latest_failure(repo)
             if failure:
                 sha, run_url, pr_number = failure
