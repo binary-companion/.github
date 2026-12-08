@@ -380,6 +380,35 @@ def test_issue_event_closed_not_planned_does_not_add_a_missing_issue():
     assert api.status_writes == []
 
 
+def test_issue_event_closed_not_planned_updates_existing_cards_with_a_fresh_api(monkeypatch):
+    from cli import run_issue_event
+    from gh_api import GH
+
+    parent = issue("o/app", 1, "In progress", project=LIB)
+    child = issue("o/a", 2, "In progress", closed=True, parent=("o/app", 1))
+    fake = FakeAPI([parent, child], children={("o/app", 1): [("o/a", 2)]})
+    api = GH()
+    for method in ("tracking_text", "issue", "sub_issues", "close_issue"):
+        monkeypatch.setattr(api, method, getattr(fake, method))
+
+    calls = []
+
+    def gql(query, **variables):
+        calls.append(variables)
+        if "updateProjectV2ItemFieldValue" in query:
+            return {}
+        assert variables["p"] in (TT.id, LIB.id)
+        return {"node": {"field": {"id": "status", "options": [{"name": "Done", "id": "done"}]}}}
+
+    monkeypatch.setattr("gh_api._gql", gql)
+    run_issue_event(api, "o/a", 2, "closed", "not_planned")
+    assert calls == [
+        {"p": TT.id}, {"p": TT.id, "i": "I_P_TT_2", "f": "status", "o": "done"},
+        {"p": LIB.id}, {"p": LIB.id, "i": "I_P_LIB_1", "f": "status", "o": "done"},
+    ]
+    assert fake.closed_issues == [1]
+
+
 def test_issue_event_reopened_pulls_done_back_and_reopens_the_parent():
     from cli import run_issue_event
     parent = issue("o/a", 1, "Done", closed=True)
