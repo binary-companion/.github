@@ -26,13 +26,17 @@ def run_add(api, repo: str, number: int, tracking_text: str, done: bool = False)
     if not refs:
         return None
     issue = api.issue(repo, number)
+    _add_to_projects(api, issue, refs, done)
+    return issue
+
+
+def _add_to_projects(api, issue, refs: list[str], done: bool = False) -> None:
     joined = {i.project_id for i in issue.items}
     already = {r for r in refs if api.resolve_project(r).id in joined}
     for ref in projects_to_add(refs, already):
         item = api.add_to_project(api.resolve_project(ref), issue)
         if done:
             api.set_status(item, DONE)
-    return issue
 
 
 def run_pr_check(api, repo: str, pr_number: int, body: str, author: str) -> tuple[bool, str]:
@@ -87,18 +91,24 @@ def run_rollup(api, repo: str, number: int) -> None:
 def run_issue_event(api, repo: str, number: int, action: str, reason: str) -> None:
     """React to one issue event at once: put the issue on its repository's projects (a completed one as Done),
     keep its own status right, and bring every ancestor up to date. The sweep repeats this for anything missed."""
-    tracking_text = api.tracking_text(repo)
-    if not parse_tracking(tracking_text):
-        return
-    closed = action == "closed"
-    if closed and reason != "completed":
-        issue = api.issue(repo, number)  # dropped as not planned: never put on the board, but keep a card in step
-    else:
-        issue = run_add(api, repo, number, tracking_text, done=closed)
+    # Keep accepting the webhook arguments, but use live state: events can arrive out of order.
+    refs = parse_tracking(api.tracking_text(repo))
+    if refs:
+        _reconcile_issue(api, repo, number, refs, add_completed=True)
+
+
+def _reconcile_issue(api, repo: str, number: int, refs: list[str], *, add_completed: bool,
+                     configured_only: bool = False) -> None:
+    issue = api.issue(repo, number)
+    if not issue.closed or (add_completed and issue.state_reason == "COMPLETED"):
+        _add_to_projects(api, issue, refs)
+    project_ids = {api.resolve_project(ref).id for ref in refs} if configured_only and issue.items else None
     for item in issue.items:
-        if closed and item.status != DONE:
+        if project_ids is not None and item.project_id not in project_ids:
+            continue
+        if issue.closed and item.status != DONE:
             api.set_status(item, DONE)
-        elif action == "reopened" and item.status == DONE:
+        elif not issue.closed and item.status == DONE:
             api.set_status(item, IN_PROGRESS)
     if issue.parent:
         run_rollup(api, repo, number)
@@ -108,20 +118,19 @@ def run_sweep_all(api) -> list[tuple[str, Exception]]:
     """Every tracked repository: add issues to its projects (a recently completed one as Done), roll parents
     up, file a CI bug.
 
-    One repository failing does not stop the others; the failures are returned for the caller to report.
+    An issue failure does not stop other issues or the CI check. Failures are returned for the caller to report.
     """
     failures: list[tuple[str, Exception]] = []
     for repo, tracking_text in api.tracked_repos().items():
-        if not parse_tracking(tracking_text):
+        refs = parse_tracking(tracking_text)
+        if not refs:
             continue
         try:
-            for number, closed, has_parent, recent_done in api.scan(repo):
-                if not closed:
-                    run_add(api, repo, number, tracking_text)
-                elif recent_done:
-                    run_add(api, repo, number, tracking_text, done=True)
-                if has_parent:
-                    run_rollup(api, repo, number)
+            for number, _, _, recent_done in api.scan(repo):
+                try:
+                    _reconcile_issue(api, repo, number, refs, add_completed=recent_done, configured_only=True)
+                except Exception as error:  # noqa: BLE001 - isolate each issue
+                    failures.append((repo, RuntimeError(f"issue #{number}: {error}")))
             failure = api.latest_failure(repo)
             if failure:
                 sha, run_url, pr_number = failure

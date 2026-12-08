@@ -12,8 +12,9 @@ from model import Issue, Item, Project
 
 _ITEMS = """projectItems(first: 20) { nodes { id project { id }
   fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }"""
-_ISSUE_FIELDS = f"""id number closed repository {{ nameWithOwner }}
+_ISSUE_FIELDS = f"""id number closed stateReason repository {{ nameWithOwner }}
   parent {{ number repository {{ nameWithOwner }} }} {_ITEMS}"""
+_STATUS_FIELD = 'field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}'
 
 
 def _gql(query: str, **variables) -> dict:
@@ -34,6 +35,7 @@ def _issue(node: dict) -> Issue:
         parent=(parent["repository"]["nameWithOwner"], parent["number"]) if parent else None,
         items=[Item(n["id"], n["project"]["id"], (n["fieldValueByName"] or {}).get("name"))
                for n in node["projectItems"]["nodes"]],
+        state_reason=node["stateReason"],
     )
 
 
@@ -57,19 +59,22 @@ class GH:
     def resolve_project(self, ref: str) -> Project:
         if ref not in self._projects:
             org, title = ref.split("/", 1)
-            q = """query($o:String!){organization(login:$o){projectsV2(first:50){nodes{id title
-              field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}}}}"""
+            q = ("query($o:String!){organization(login:$o){projectsV2(first:50){nodes{id title "
+                 + _STATUS_FIELD + "}}}}")
             for n in _gql(q, o=org)["organization"]["projectsV2"]["nodes"]:
                 p = Project(n["id"], f"{org}/{n['title']}")
                 self._projects[p.ref] = p
                 self._projects[f"{org}/{n['title'].lower()}"] = p
-                f = n["field"]
-                self._status[n["id"]] = (f["id"], {o["name"]: o["id"] for o in f["options"]})
+                if n["field"]:  # Missing or not a single-select field; project discovery can still succeed.
+                    self._cache_status(p.id, n["field"])
             if ref not in self._projects and ref.lower() in self._projects:
                 self._projects[ref] = self._projects[ref.lower()]
             if ref not in self._projects:
                 raise KeyError(f"no project {ref}")
         return self._projects[ref]
+
+    def _cache_status(self, project_id: str, field: dict) -> None:
+        self._status[project_id] = (field["id"], {o["name"]: o["id"] for o in field["options"]})
 
     def add_to_project(self, project: Project, issue: Issue) -> Item:
         q = """mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}"""
@@ -78,7 +83,15 @@ class GH:
         return item
 
     def set_status(self, item: Item, status: str) -> None:
+        if item.project_id not in self._status:
+            q = "query($p:ID!){node(id:$p){... on ProjectV2{" + _STATUS_FIELD + "}}}"
+            node = _gql(q, p=item.project_id)["node"]
+            if not node or not node.get("field"):
+                raise ValueError(f"project {item.project_id} has no accessible single-select Status field")
+            self._cache_status(item.project_id, node["field"])
         field_id, options = self._status[item.project_id]
+        if status not in options:
+            raise ValueError(f"project {item.project_id} has no Status option {status!r}")
         q = """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,
           itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}"""
         _gql(q, p=item.project_id, i=item.item_id, f=field_id, o=options[status])

@@ -26,6 +26,7 @@ class Issue:
     closed: bool = False
     parent: tuple[str, int] | None = None   # (repo, number)
     items: list[Item] = field(default_factory=list)
+    state_reason: str | None = None  # GitHub's IssueStateReason enum (e.g. COMPLETED)
 
     def item_in(self, project_id: str) -> Item | None:
         return next((i for i in self.items if i.project_id == project_id), None)

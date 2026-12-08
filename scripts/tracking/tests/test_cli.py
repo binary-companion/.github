@@ -70,9 +70,9 @@ class FakeAPI:
         self.fields.append((repo, number, field, value))
 
 
-def issue(repo, n, status=None, project=TT, closed=False, parent=None, items=None):
+def issue(repo, n, status=None, project=TT, closed=False, parent=None, items=None, state_reason=None):
     its = items if items is not None else ([Item(f"I_{project.id}_{n}", project.id, status)] if status else [])
-    return Issue(f"N{n}", repo, n, closed=closed, parent=parent, items=its)
+    return Issue(f"N{n}", repo, n, closed=closed, parent=parent, items=its, state_reason=state_reason)
 
 
 def test_add_joins_each_listed_project_it_is_not_in():
@@ -271,6 +271,32 @@ def test_sweep_all_keeps_going_when_one_repository_fails_and_reports_it():
     assert [repo for repo, _ in failures] == ["o/bad"]
 
 
+def test_sweep_all_reports_failed_issues_but_repairs_later_issues_and_checks_ci():
+    from cli import run_sweep_all
+
+    class Flaky(SweepAPI):
+        def issue(self, repo, number):
+            if number == 2:
+                raise RuntimeError("issue unavailable")
+            return super().issue(repo, number)
+
+        def set_status(self, item, status):
+            if item.item_id == "I_P_TT_1":
+                raise KeyError(status)
+            super().set_status(item, status)
+
+    api = Flaky({"o/a": "projects: [binary-companion/timetug]"},
+                scans={"o/a": [(1, False, False, False), (2, False, False, False), (3, False, False, False)]},
+                failures={"o/a": ("abcdef1234567", "https://example/run/9", 12)},
+                issues=[issue("o/a", 1, "Done"), issue("o/a", 3, "Done")])
+    failures = run_sweep_all(api)
+    assert [(repo, str(error)) for repo, error in failures] == [
+        ("o/a", "issue #1: 'In progress'"), ("o/a", "issue #2: issue unavailable"),
+    ]
+    assert api.status_writes == [("I_P_TT_3", "In progress"), ("I_P_TT_99", "Ready")]
+    assert len(api.bugs) == 1
+
+
 def test_rollup_pulls_an_in_review_parent_back_when_a_child_is_not_in_review():
     parent = issue("o/a", 1, "In review")
     c1 = issue("o/a", 2, "In review", parent=("o/a", 1))
@@ -319,10 +345,42 @@ def test_sweep_all_adds_a_recently_completed_closed_issue_as_done_but_not_other_
     from cli import run_sweep_all
     api = SweepAPI({"o/a": "projects: [binary-companion/timetug]"},
                    scans={"o/a": [(1, True, False, True), (2, True, False, False)]},
-                   issues=[issue("o/a", 1, closed=True), issue("o/a", 2, closed=True)])
+                   issues=[issue("o/a", 1, closed=True, state_reason="COMPLETED"), issue("o/a", 2, closed=True)])
     run_sweep_all(api)
     assert api.added == [("P_TT", 1)]
     assert api.status_writes == [("I_P_TT_1", "Done")]
+
+
+def test_sweep_all_repairs_stale_statuses_before_rollup_and_preserves_open_statuses():
+    from cli import run_sweep_all
+    parent = issue("o/a", 1, "Done", closed=True)
+    reopened = issue("o/a", 2, "Done", parent=("o/a", 1))
+    dropped = issue("o/a", 3, "Ready", closed=True, state_reason="NOT_PLANNED")
+    other = [issue("o/a", n, items=[Item(f"I_P_TT_{n}", TT.id, status)])
+             for n, status in enumerate(("Backlog", "Ready", "In progress", "In review", None), start=4)]
+    api = SweepAPI({"o/a": "projects: [binary-companion/timetug]"},
+                   scans={"o/a": [(2, False, True, False), (3, True, False, False),
+                                   *((i.number, False, False, False) for i in other)]},
+                   children={("o/a", 1): [("o/a", 2)]}, issues=[parent, reopened, dropped, *other])
+    assert run_sweep_all(api) == []
+    assert api.status_writes == [("I_P_TT_2", "In progress"), ("I_P_TT_1", "In progress"), ("I_P_TT_3", "Done")]
+    assert api.reopened_issues == [1]
+    assert api.added == []
+
+
+def test_sweep_all_repairs_only_cards_on_configured_projects_without_restricting_rollup():
+    from cli import run_sweep_all
+    parent = issue("o/app", 1, "Ready", project=LIB)
+    child = issue("o/a", 2, closed=True, parent=("o/app", 1), state_reason="NOT_PLANNED",
+                  items=[Item("configured", TT.id, "In progress"), Item("other", "P_OTHER", "Ready")])
+    reopened = issue("o/a", 3, items=[Item("configured-open", TT.id, "Done"), Item("other-open", LIB.id, "Done")])
+    api = SweepAPI({"o/a": "projects: [binary-companion/timetug]"},
+                   scans={"o/a": [(2, True, True, False), (3, False, False, False)]},
+                   children={("o/app", 1): [("o/a", 2)]}, issues=[parent, child, reopened])
+    assert run_sweep_all(api) == []
+    assert api.status_writes == [("configured", "Done"), ("I_P_LIB_1", "Done"), ("configured-open", "In progress")]
+    assert api.closed_issues == [1]
+    assert api.added == []
 
 
 def test_ci_bug_is_ready_urgent_and_on_the_board():
@@ -354,7 +412,7 @@ def test_issue_event_opened_adds_the_issue_to_the_repo_projects():
 def test_issue_event_closed_completed_adds_a_missing_issue_as_done_and_rolls_up():
     from cli import run_issue_event
     parent = issue("o/a", 1, "In progress")
-    child = issue("o/a", 2, closed=True, parent=("o/a", 1))
+    child = issue("o/a", 2, closed=True, parent=("o/a", 1), state_reason="COMPLETED")
     api = FakeAPI([parent, child], children={("o/a", 1): [("o/a", 2)]})
     run_issue_event(api, "o/a", 2, "closed", "completed")
     assert api.added == [("P_TT", 2)]
@@ -374,10 +432,68 @@ def test_issue_event_closed_sets_an_existing_item_done_before_rolling_up():
 
 def test_issue_event_closed_not_planned_does_not_add_a_missing_issue():
     from cli import run_issue_event
-    api = FakeAPI([issue("o/a", 1, closed=True)])
+    api = FakeAPI([issue("o/a", 1, closed=True, state_reason="NOT_PLANNED")])
     run_issue_event(api, "o/a", 1, "closed", "not_planned")
     assert api.added == []
     assert api.status_writes == []
+
+
+def test_issue_event_closed_not_planned_updates_existing_cards_with_a_fresh_api(monkeypatch):
+    from cli import run_issue_event
+    from gh_api import GH
+
+    parent = issue("o/app", 1, "In progress", project=LIB)
+    child = issue("o/a", 2, "In progress", closed=True, parent=("o/app", 1), state_reason="NOT_PLANNED")
+    fake = FakeAPI([parent, child], children={("o/app", 1): [("o/a", 2)]})
+    api = GH()
+    for method in ("tracking_text", "issue", "sub_issues", "close_issue"):
+        monkeypatch.setattr(api, method, getattr(fake, method))
+
+    calls = []
+
+    def gql(query, **variables):
+        calls.append(variables)
+        if "updateProjectV2ItemFieldValue" in query:
+            return {}
+        assert variables["p"] in (TT.id, LIB.id)
+        return {"node": {"field": {"id": "status", "options": [{"name": "Done", "id": "done"}]}}}
+
+    monkeypatch.setattr("gh_api._gql", gql)
+    run_issue_event(api, "o/a", 2, "closed", "not_planned")
+    assert calls == [
+        {"p": TT.id}, {"p": TT.id, "i": "I_P_TT_2", "f": "status", "o": "done"},
+        {"p": LIB.id}, {"p": LIB.id, "i": "I_P_LIB_1", "f": "status", "o": "done"},
+    ]
+    assert fake.closed_issues == [1]
+
+
+def test_project_resolution_does_not_require_status_metadata_on_every_project(monkeypatch):
+    import pytest
+    from gh_api import GH
+
+    def gql(query, **variables):
+        if "projectsV2" in query:
+            return {"organization": {"projectsV2": {"nodes": [
+                {"id": LIB.id, "title": "libraries", "field": None},
+                {"id": TT.id, "title": "timetug", "field": {"id": "status", "options": [{"name": "Done", "id": "done"}]}},
+            ]}}}
+        if "updateProjectV2ItemFieldValue" in query:
+            assert variables == {"p": TT.id, "i": "healthy", "f": "status", "o": "done"}
+            return {}
+        assert variables == {"p": LIB.id}
+        return {"node": {"field": None}}
+
+    monkeypatch.setattr("gh_api._gql", gql)
+    api = GH()
+    assert api.resolve_project(LIB.ref) == LIB
+    assert api.resolve_project(TT.ref) == TT
+    with pytest.raises(ValueError, match="P_LIB.*Status"):
+        api.set_status(Item("unavailable", LIB.id, "Ready"), "Done")
+    healthy = Item("healthy", TT.id, "Ready")
+    with pytest.raises(ValueError, match="P_TT.*In progress"):
+        api.set_status(healthy, "In progress")
+    api.set_status(healthy, "Done")
+    assert healthy.status == "Done"
 
 
 def test_issue_event_reopened_pulls_done_back_and_reopens_the_parent():
@@ -388,6 +504,28 @@ def test_issue_event_reopened_pulls_done_back_and_reopens_the_parent():
     run_issue_event(api, "o/a", 2, "reopened", "")
     assert ("I_P_TT_2", "In progress") in api.status_writes
     assert api.reopened_issues == [1]
+
+
+def test_issue_event_late_close_keeps_a_reopened_issue_and_its_parent_in_progress():
+    from cli import run_issue_event
+    parent = issue("o/a", 1, "Done", closed=True)
+    child = issue("o/a", 2, "Done", parent=("o/a", 1))
+    api = FakeAPI([parent, child], children={("o/a", 1): [("o/a", 2)]})
+    run_issue_event(api, "o/a", 2, "reopened", "")
+    run_issue_event(api, "o/a", 2, "closed", "completed")
+    assert api.status_writes == [("I_P_TT_2", "In progress"), ("I_P_TT_1", "In progress")]
+    assert api.reopened_issues == [1]
+    assert api.closed_issues == []
+
+
+def test_issue_event_late_reopen_uses_current_closure_reason_to_decide_board_membership():
+    from cli import run_issue_event
+    api = FakeAPI([issue("o/a", 1, closed=True, state_reason="NOT_PLANNED"),
+                   issue("o/a", 2, closed=True, state_reason="COMPLETED")])
+    run_issue_event(api, "o/a", 1, "reopened", "")
+    run_issue_event(api, "o/a", 2, "reopened", "")
+    assert api.added == [("P_TT", 2)]
+    assert api.status_writes == [("I_P_TT_2", "Done")]
 
 
 def test_issue_event_in_an_untracked_repository_does_nothing():
