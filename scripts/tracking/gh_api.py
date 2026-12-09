@@ -189,9 +189,12 @@ class GH:
         return first["head_sha"], streak[0]["html_url"], int(pulls) if pulls else None
 
     def _run_red(self, repo: str, run_id: int) -> bool:
-        raw = subprocess.run(["gh", "api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100",
-                              "--jq", "[.jobs[].conclusion]"], check=True, capture_output=True, text=True).stdout
-        return run_is_red(json.loads(raw))
+        # --paginate --slurp yield one JSON array of the response pages: a failure can sit on any page, so every
+        # job page must be read before the run is called green. --slurp cannot be combined with --jq.
+        raw = subprocess.run(["gh", "api", "--paginate", "--slurp",
+                              f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"],
+                             check=True, capture_output=True, text=True).stdout
+        return run_is_red([j["conclusion"] for page in json.loads(raw) for j in page["jobs"]])
 
     def bug_exists(self, repo: str, sha: str) -> bool:
         """Any issue (open or closed) in the repository already mentions the commit."""
