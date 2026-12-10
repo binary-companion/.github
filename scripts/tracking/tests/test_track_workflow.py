@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / ".github" / "workflows" / "track.yml"
 TEMPLATE = ROOT / "docs" / "track-caller.yml"
-PIN = "00af5758a4b89a1c08088890d2fd549e24f8516e"
+PIN = "ceada9bfe72e417a457114c66d2d40ff3fa1240e"
 
 
 def load(path: Path) -> dict:
