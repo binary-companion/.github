@@ -1,0 +1,21 @@
+# Keeps this repository's governance issues on the Repository Governance board the moment an issue is
+# opened, closed or reopened (the central sweeper in this repository reconciles whatever events miss).
+# Copied from docs/track-caller.yml: issue events only, which run from the default branch, and the App key
+# comes from the `tracking` environment (default branch only), so pull-request code never meets the key.
+# The action is pinned to a commit of binary-companion/.github; update with
+# `gh api repos/binary-companion/.github/commits/main --jq .sha`.
+name: Track issue
+on:
+  issues:
+    types: [opened, closed, reopened]
+permissions:
+  contents: read
+jobs:
+  track:
+    runs-on: ubuntu-latest
+    environment: tracking
+    steps:
+      - uses: binary-companion/.github/.github/actions/track@00af5758a4b89a1c08088890d2fd549e24f8516e # main
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
