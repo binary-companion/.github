@@ -49,8 +49,13 @@ def test_rollup_done_and_in_review_is_in_review():
     assert rollup_status(["In review", "Done"]) == "In review"
 
 
-def test_rollup_in_review_with_unstarted_child_is_no_change():
-    assert rollup_status(["In review", "Backlog"]) is None
+def test_rollup_all_in_review_is_in_review():
+    assert rollup_status(["In review", "In review"]) == "In review"
+
+
+def test_rollup_in_review_with_unstarted_child_is_in_progress():
+    assert rollup_status(["In review", "Backlog"]) == "In progress"
+    assert rollup_status(["In review", "Ready"]) == "In progress"
 
 
 def test_rollup_all_done_is_done():
@@ -61,13 +66,32 @@ def test_rollup_done_with_in_progress_is_in_progress():
     assert rollup_status(["Done", "In progress"]) == "In progress"
 
 
-def test_rollup_reopened_child_leaves_done():
-    assert rollup_status(["Done", "Backlog"]) is None
+def test_rollup_done_with_unstarted_child_is_in_progress():
+    assert rollup_status(["Done", "Backlog"]) == "In progress"
+    assert rollup_status(["Done", "Ready"]) == "In progress"
+
+
+def test_rollup_no_started_child_is_no_change():
+    assert rollup_status(["Backlog", "Ready"]) is None
+    assert rollup_status([None, None], closed=[False, False]) is None
+    assert rollup_status([None, "Backlog"], closed=[False, False]) is None
 
 
 def test_rollup_untracked_child_counts_by_issue_state():
     assert rollup_status([None, "Done"], closed=[True, False]) == "Done"
-    assert rollup_status([None, "Done"], closed=[False, False]) is None
+    assert rollup_status([None, "Done"], closed=[False, False]) == "In progress"
+
+
+def test_rollup_untracked_closed_child_among_started_children_still_rolls_up():
+    """An untracked child that is closed counts as Done; one still open keeps the parent started."""
+    assert rollup_status([None, "In review"], closed=[True, False]) == "In review"
+    assert rollup_status([None, "In progress"], closed=[False, False]) == "In progress"
+
+
+def test_rollup_224_mixed_started_and_unstarted_children_is_in_progress():
+    """The observed bug: one Done, one In review, the rest Ready left the parent Ready."""
+    assert rollup_status(["Done", "In review", "Ready", "Backlog"]) == "In progress"
+    assert rollup_status(["Done", "Ready"]) == "In progress"
 
 
 def test_rollup_archived_child_still_counts_as_done():

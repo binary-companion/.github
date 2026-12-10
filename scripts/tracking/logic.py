@@ -38,6 +38,9 @@ def rollup_status(child_statuses: list[str | None], closed: list[bool] | None = 
     A child with no project status (None, for example in an untracked repo) counts as Done when its
     issue is closed (`closed[i]`), otherwise as not started. Archived children keep their status, so
     they count as before.
+
+    Once any child has started, the parent has started too: a story with one Done child and the rest
+    untouched is In progress, not Ready (binary-companion/timetug#224).
     """
     if not child_statuses:
         return None
@@ -45,13 +48,12 @@ def rollup_status(child_statuses: list[str | None], closed: list[bool] | None = 
         (DONE if closed and closed[i] else None) if s is None else s
         for i, s in enumerate(child_statuses)
     ]
-    if any(s == IN_PROGRESS for s in statuses):
-        return IN_PROGRESS
     if all(s == DONE for s in statuses):
         return DONE
-    open_children = [s for s in statuses if s != DONE]
-    if all(s == IN_REVIEW for s in open_children):
+    if all(s in (IN_REVIEW, DONE) for s in statuses):
         return IN_REVIEW
+    if any(s in (IN_PROGRESS, IN_REVIEW, DONE) for s in statuses):
+        return IN_PROGRESS
     return None
 
 
