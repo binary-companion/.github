@@ -306,6 +306,29 @@ def test_rollup_pulls_an_in_review_parent_back_when_a_child_is_not_in_review():
     assert api.status_writes == [("I_P_TT_1", "In progress")]
 
 
+def test_rollup_pulls_a_ready_parent_to_in_progress_for_a_partly_started_story():
+    """Regression for binary-companion/timetug#224: one child Done, one In review, the rest Ready."""
+    parent = issue("o/a", 1, "Ready")
+    kids = [issue("o/a", 2, "Done", parent=("o/a", 1)),
+            issue("o/a", 3, "In review", parent=("o/a", 1)),
+            issue("o/a", 4, "Ready", parent=("o/a", 1)),
+            issue("o/a", 5, "Backlog", parent=("o/a", 1))]
+    api = FakeAPI([parent, *kids],
+                  children={("o/a", 1): [(k.repo, k.number) for k in kids]})
+    run_rollup(api, "o/a", 3)
+    assert api.status_writes == [("I_P_TT_1", "In progress")]
+    assert api.closed_issues == [] and api.reopened_issues == []
+
+
+def test_rollup_keeps_a_parent_with_no_started_child_alone():
+    parent = issue("o/a", 1, "Backlog")
+    c1 = issue("o/a", 2, "Ready", parent=("o/a", 1))
+    c2 = issue("o/a", 3, "Backlog", parent=("o/a", 1))
+    api = FakeAPI([parent, c1, c2], children={("o/a", 1): [("o/a", 2), ("o/a", 3)]})
+    run_rollup(api, "o/a", 2)
+    assert api.status_writes == []
+
+
 def test_rollup_closes_an_open_parent_when_every_child_is_closed():
     parent = issue("o/a", 1, "In progress")
     c1 = issue("o/a", 2, "Done", closed=True, parent=("o/a", 1))
@@ -332,6 +355,34 @@ def test_rollup_leaves_a_parent_open_while_a_child_is_open():
     api = FakeAPI([parent, c1, c2], children={("o/a", 1): [("o/a", 2), ("o/a", 3)]})
     run_rollup(api, "o/a", 3)
     assert api.closed_issues == [] and api.reopened_issues == []
+
+
+def test_issue_event_rolls_a_partly_started_parent_up_to_in_progress():
+    """The event entry path has the same precedence as the sweep (regression for timetug#224)."""
+    from cli import run_issue_event
+    parent = issue("o/a", 1, "Ready")
+    kids = [issue("o/a", 2, "Done", closed=True, parent=("o/a", 1)),
+            issue("o/a", 3, "In review", parent=("o/a", 1)),
+            issue("o/a", 4, "Ready", parent=("o/a", 1))]
+    api = FakeAPI([parent, *kids],
+                  children={("o/a", 1): [(k.repo, k.number) for k in kids]})
+    run_issue_event(api, "o/a", 3, "reopened", "")
+    assert ("I_P_TT_1", "In progress") in api.status_writes
+
+
+def test_sweep_all_rolls_a_partly_started_parent_up_to_in_progress():
+    """The sweep entry path has the same precedence as the event path."""
+    from cli import run_sweep_all
+    parent = issue("o/a", 1, "Ready")
+    kids = [issue("o/a", 2, "Done", closed=True, parent=("o/a", 1)),
+            issue("o/a", 3, "In review", parent=("o/a", 1)),
+            issue("o/a", 4, "Ready", parent=("o/a", 1))]
+    api = SweepAPI({"o/a": "projects: [binary-companion/timetug]"},
+                   scans={"o/a": [(3, False, True, False)]},
+                   children={("o/a", 1): [(k.repo, k.number) for k in kids]},
+                   issues=[parent, *kids])
+    assert run_sweep_all(api) == []
+    assert ("I_P_TT_1", "In progress") in api.status_writes
 
 
 def test_add_marks_a_closed_issue_done_when_it_joins_a_project():
