@@ -4,6 +4,8 @@ Organization defaults and reusable workflows for Binary Companion repositories. 
 
 How work is tracked (issues, the TimeTug and Libraries projects, manual tasks): see the `tracking-work-in-issues` skill in [binary-companion/timetug](https://github.com/binary-companion/timetug/blob/master/.agents/skills/tracking-work-in-issues/SKILL.md). The sweeper (`.github/workflows/sweep.yml`) tracks every repository that has a `.github/tracking.yml`; a repository adds the `pr-check` workflow from `docs/pr-check-caller.yml` and the `track` workflow from `docs/track-caller.yml`, which updates the board and parent issues the moment an issue is opened, closed or reopened (the sweeper reconciles whatever events miss).
 
+Release governance for the standalone Rust library `inference-connectors` (ownership, required checks, what is not authorized): see [`docs/library-release-governance.md`](docs/library-release-governance.md).
+
 ## This repository's own tracking
 
 `.github/tracking.yml` routes issues in this repository to the [Repository Governance board (Project 4)](https://github.com/orgs/binary-companion/projects/4) and to nothing else. A project ref is matched by organization and project title (`binary-companion/Repository Governance`), never by project number, so the title is what has to stay right. Other repositories keep whatever their own `.github/tracking.yml` lists; changing this file changes only this repository.
