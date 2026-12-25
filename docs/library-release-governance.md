@@ -31,6 +31,8 @@ The ruleset requires zero approving reviews, by design: the organization has a s
 
 ## Tags and downstream pins
 
-Downstream consumers pin exact released versions (TimeTug pins the equivalent libraries by exact version). A published tag must therefore never be moved, deleted and recreated, or re-published. A fix ships as a new version.
+Downstream consumers should pin exact released versions. In this organization the existing libraries are consumed that way: `timetug` pins `timetug-shared` by `exactVersion`, and `timetug-shared` pins `calendar-connectors` by exact version. `inference-connectors` has no downstream consumer yet — adopting it from TimeTug is tracked separately, so its pin style is not yet established.
+
+A published tag must therefore never be moved, deleted and recreated, or re-published. A fix ships as a new version.
 
 See also [README.md](../README.md) for how work in this organization is tracked.
