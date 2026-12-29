@@ -1,6 +1,7 @@
 # Binary Companion shared configuration
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/binary-companion/.github/badge)](https://scorecard.dev/viewer/?uri=github.com/binary-companion/.github)
+[![OSPS Baseline](https://github.com/binary-companion/.github/actions/workflows/osps-baseline.yml/badge.svg?branch=main)](https://github.com/binary-companion/.github/actions/workflows/osps-baseline.yml)
 
 Organization defaults and reusable workflows for Binary Companion repositories. Public: never put secrets or internal infrastructure detail here.
 
